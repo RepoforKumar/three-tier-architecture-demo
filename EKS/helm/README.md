@@ -1,186 +1,129 @@
-# Stan's Robot Shop
+# Deploy Robot Shop to Amazon EKS with Helm
 
-Use this helm chart to customise your install of Stan's Robot Shop.
+This chart deploys the Robot Shop sample microservices application to an Amazon EKS cluster. It is a learning/demo deployment, not a production-ready application platform.
 
-### Helm v2.x
+Complete these guides first:
 
-```shell
-$ helm install --name robot-shop --namespace robot-shop .
-```
+1. [EKS prerequisites](../01-prerequisites.md)
+2. [Create the EKS cluster](../02-eks-cluster-setup.md)
+3. [Configure the OIDC provider](../03-oidc-IAM.md)
+4. [Install the AWS Load Balancer Controller](../04-alb-configuration.md)
+5. [Configure the EBS CSI driver and gp3 StorageClass](../05-ebs-csi-driver.md)
 
-### Helm v3.x
+## Verify cluster access and prerequisites
+
+From the repository root:
 
 ```bash
-$ kubectl create ns robot-shop
-$ helm install robot-shop --namespace robot-shop .
+kubectl config current-context
+kubectl get nodes
+kubectl get deployment aws-load-balancer-controller -n kube-system
+kubectl get storageclass gp3
 ```
 
-## Images
+Do not proceed until the worker nodes and controller are ready and the `gp3` StorageClass exists.
 
-By default the images are pulled from Docker Hub. Setting `image.repo` this can be changed, for example:
+## Install the Helm chart
 
-```shell
-$ helm install --set image.repo=eu.gcr.io/acme ...
+The EKS chart configures Redis to use the `gp3` StorageClass by default:
+
+```bash
+helm upgrade --install robot-shop ./EKS/helm \
+  --namespace robot-shop \
+  --create-namespace
 ```
 
-Will pull images from the European Google registry project `acme`.
+Watch the rollout:
 
-By default the latest version of the images is pulled. A specific version can be used:
-
-```shell
-$ helm install --set image.version=0.1.2 ...
+```bash
+kubectl get pods,deployments,statefulsets,services,pvc -n robot-shop
+kubectl get events -n robot-shop --sort-by=.lastTimestamp
 ```
 
-It is recommened to always use the latest version.
+Wait for the workloads and Redis PVC to become ready before creating the Ingress.
 
-## Pod Security Policy
+## Create the Application Load Balancer Ingress
 
-If you wish to enable [PSP](https://kubernetes.io/docs/concepts/policy/pod-security-policy/)
+The manifest [ingress.yaml](ingress.yaml) routes HTTP traffic from an internet-facing ALB to the `web` ClusterIP Service.
 
-```shell
-$ helm install --set psp.enabled=true ...
+```bash
+kubectl apply -f EKS/helm/ingress.yaml
+kubectl get ingress -n robot-shop
+kubectl describe ingress robot-shop -n robot-shop
 ```
 
-## Payment Gateway
+Wait for the ALB hostname:
 
-By default the `payment` service uses https://www.paypal.com as the pseudo payment provider. The code only does a HTTP GET against this url. You can use a different url.
-
-```shell
-$ helm install --set payment.gateway=https://foobar.com ...
+```bash
+kubectl get ingress robot-shop -n robot-shop \
+  -o jsonpath='{.status.loadBalancer.ingress[0].hostname}'
 ```
 
-## Website Monitoring / End-User Monitoring
+Open the hostname in a browser after the Ingress status is populated. Provisioning can take several minutes.
 
-Optionally Website Monitoring / End-User Monitoring can be enabled for the web pages. Take a look at the [documentation](https://docs.instana.io/website_monitoring/) to see how to get a key and an endpoint url.
+## Configuration
 
-```shell
-$ helm install \
-    --set eum.key=xxxxxxxxx \
-    --set eum.url=https://eum-eu-west-1.instana.io \
-    ...
+The chart's main configurable values are in [values.yaml](values.yaml):
+
+| Value | Default | Description |
+|---|---|---|
+| `image.repo` | `robotshop` | Container image repository |
+| `image.version` | `latest` | Container image tag |
+| `image.pullPolicy` | `IfNotPresent` | Kubernetes image pull policy |
+| `redis.storageClassName` | `gp3` | StorageClass used by Redis PVC |
+| `payment.gateway` | `null` | Optional payment test endpoint |
+| `eum.key` | `null` | Optional Instana EUM key |
+| `eum.url` | Instana EU endpoint | Optional Instana EUM reporting URL |
+
+Use a values file for repeatable configuration. Keep credentials and monitoring keys outside Git and inject them through a secure secret-management mechanism.
+
+Example:
+
+```bash
+helm upgrade --install robot-shop ./EKS/helm \
+  --namespace robot-shop \
+  --create-namespace \
+  --set image.version=YOUR_TESTED_IMAGE_TAG
 ```
 
-## Use with Minis
+## Troubleshooting
 
-When running on `minishift` or `minikube` set `nodeport` to true. The store will then be available on the IP address of your mini and node port of the web service.
+| Symptom | Useful checks |
+|---|---|
+| Pods remain Pending | `kubectl describe pod -n robot-shop POD_NAME`; check node capacity and PVC status. |
+| Redis PVC remains Pending | Check EBS CSI controller/node pods, IAM role association, and `gp3` StorageClass. |
+| ALB is not provisioned | Check controller logs, Ingress events, subnet role tags, VPC discovery, and IAM permissions. |
+| Frontend returns an error | Check `kubectl logs -n robot-shop deploy/web` and the dependent service pods. |
 
-```shell
-$ mini[kube|shift] ip
-192.168.66.101
-$ kubectl get svc web
+Controller logs:
+
+```bash
+kubectl logs -n kube-system deployment/aws-load-balancer-controller
 ```
 
-Combine the IP and port number to make the URL `http://192.168.66.101:32145`
+## Remove the application
 
-### MiniShift
+Delete the Ingress first so the AWS Load Balancer Controller can clean up the ALB:
 
-Openshift is like K8s but not K8s. Set `openshift` to true or things will break. See the notes and scripts in the OpenShift directory of this repo.
-
-```shell
-$ helm install robot-shop --set openshift=true helm
+```bash
+kubectl delete -f EKS/helm/ingress.yaml
+helm uninstall robot-shop -n robot-shop
+kubectl delete namespace robot-shop
 ```
 
-## Deployment Parameters
+Deleting the namespace removes the Redis PVC. Whether its EBS volume is retained depends on the StorageClass reclaim policy.
 
-| Key              | Default | Type   | Description |
-| ---------------- | ------- | ------ | ----------- |
-| eum.key          | null    | string | EUM Access Key |
-| eum.url          | https://eum-eu-west-1.instana.io | url | EUM endpoint URL |
-| image.pullPolicy | IfNotPresent | string | Kubernetes pull policy. One of Always,IfNotPresent, or Never. |
-| image.repo       | robotshop | string | Base docker repository to pull the images from. |
-| image.version    | latest | string | Docker tag to pull. |
-| nodeport         | false | booelan | Whether to expose the services via node port. |
-| openshift        | false | boolean | If OpenShift additional configuration is applied. |
-| payment.gateway  | null | string | External URL end-point to simulate partial/3rd party traces. |
-| psp.enabled      | false | boolean | Enable Pod Security Policy for clusters with a PSP Admission controller |
-| redis.storageClassName | standard | string | Storage class to use with Redis's StatefulSet. The default for EKS is gp2. |
-| ocCreateRoute    | false | boolean | If you are running on OpenShift and need a Route to the web service, set this to `true` |
-| `<workload>`.affinity    | {} | object | Affinity for pod assignment on nodes with matching labels (Refer [here](https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/#affinity-and-anti-affinity)) |
-| `<workload>`.nodeSelector    | {} | object | Node labels for pod assignment (Refer [here](https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/#nodeselector)) |
-| `<workload>`.tolerations    | [] | list | Tolerations for pod assignment on nodes with matching taints (Refer [here](https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/)) |
----
-> ### Notes for `affinity` and `tolerations`
-> `<workload>` can be substituted with the different microservices consisting of Robot shop, namely:
-> - [`cart`](./templates/cart-deployment.yaml)
-> - [`catalogue`](./templates/catalogue-deployment.yaml)
-> - [`dispatch`](./templates/dispatch-deployment.yaml)
-> - [`mongodb`](./templates/mongodb-deployment.yaml)
-> - [`mysql`](./templates/mysql-deployment.yaml)
-> - [`payment`](./templates/payment-deployment.yaml)
-> - [`rabbitmq`](./templates/rabbitmq-deployment.yaml)
-> - [`ratings`](./templates/ratings-deployment.yaml)
-> - [`redis`](./templates/redis-statefulset.yaml)
-> - [`shipping`](./templates/shipping-deployment.yaml)
-> - [`user`](./templates/user-deployment.yaml)
-> - [`web`](./templates/web-deployment.yaml)
->
-> `affinity`, `nodeSelector` and `tolerations` can be set for individual workloads.
-------
-## Examples for deployment using `affinities` and `tolerations`
-<br />
+To remove the entire EKS cluster after the application is removed:
 
-`values.yaml`
-```yaml
-.
-..
-...
-shipping:
-    gateway: null
-    affinity:
-        nodeAffinity:
-        requiredDuringSchedulingIgnoredDuringExecution:
-            nodeSelectorTerms:
-            - matchExpressions:
-                - key: node-restriction.kubernetes.io/pool_0
-                    operator: Exists
-                    values: []
-    tolerations:
-        - key: "pool_0"
-        operator: "Equal"
-        value: "true"
-        effect: "NoSchedule"
-        - key: "pool_0"
-        operator: "Equal"
-        value: "true"
-        effect: "NoExecute"
-    nodeSelector: {}
-
-user:
-    affinity:
-        nodeAffinity:
-        requiredDuringSchedulingIgnoredDuringExecution:
-            nodeSelectorTerms:
-            - matchExpressions:
-                - key: node-restriction.kubernetes.io/pool_1
-                    operator: Exists
-                    values: []
-    tolerations:
-        - key: "pool_1"
-        operator: "Equal"
-        value: "true"
-        effect: "NoSchedule"
-        - key: "pool_1"
-        operator: "Equal"
-        value: "true"
-        effect: "NoExecute"
-    nodeSelector: {}
-...
-..
-.
- ```
-
-In this example, the `shipping` Pods will be deployed on only those nodes that have the label `node-restriction.kubernetes.io/pool_0` and are tainted using
-```
-kubectl taint node <node_name> pool_0=true:NoSchedule
-kubectl taint node <node_name> pool_0=true:NoExecute
+```bash
+eksctl delete cluster --name robot-shop-demo --region ap-south-1
 ```
 
-Similarly, the `user` Pods will be deployed on only those nodes that have the label `node-restriction.kubernetes.io/pool_1` and are tainted using
-```
-kubectl taint node <node_name> pool_1=true:NoSchedule
-kubectl taint node <node_name> pool_1=true:NoExecute
-```
+Review AWS for separately created IAM policies/roles, EBS volumes, load balancers, and other resources. Continue monitoring billing until cleanup is complete.
 
-Hence, this way we can control which `Robot shop` workloads are running on which nodes/nodepools.
+## Limitations and security
 
-> *Note*: `nodeSelector` will behave in a similar fashion.
+- The chart and application are inherited from the upstream Robot Shop sample and include legacy image versions. Review and update them before use.
+- The Ingress is internet-facing and uses HTTP in this demo. Add TLS, DNS, appropriate security groups, and access restrictions before any real exposure.
+- The sample application has limited error handling and does not provide a production security baseline.
+- The Helm chart does not provide a full production observability, backup, disaster recovery, or secrets-management design.
