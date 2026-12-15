@@ -1,42 +1,91 @@
-# Instana Agent Install
+# Kubernetes Deployment Guide
 
-The easiest way to install the Instana agent is with the helm [chart](https://hub.helm.sh/charts/stable/instana-agent). If you really want to do it by hand, template descriptors are available in the official [documentation](https://docs.instana.io/ecosystem/kubernetes/).
+This directory contains Kubernetes examples for deploying Stan's Robot Shop, a sample microservices application. For the project overview and Docker Compose option, see the [repository README](../README.md).
 
-# Stan's Robot Shop Install
+## Prerequisites
 
-Install Stan's Robot Shop on to your K8s cluster using the helm chart, see the [README](helm/README.md) for details of the various options.
+- A reachable Kubernetes cluster and a working `kubectl` context.
+- Helm 3.
+- A StorageClass suitable for the Redis StatefulSet.
+- Sufficient cluster CPU and memory for the application services.
 
-```shell
-$ cd helm
-$ helm install --name robot-shop --namespace robot-shop .
+Verify your context before applying resources:
+
+```bash
+kubectl config current-context
+kubectl get nodes
 ```
 
-## Quotas and Scaling
+## Deploy with Helm
 
-You can apply resource quotas to the namespace where you installed Stan's Robot Shop.
+Install the chart into a dedicated namespace:
 
-```shell
-$ kubectl -n robot-shop apply -f resource-quota.yaml
+```bash
+helm upgrade --install robot-shop ./helm \
+  --namespace robot-shop \
+  --create-namespace \
+  --set nodeport=true
 ```
 
-The quotas and usage are shown in the Instana Kubernetes dashboards.
+The NodePort setting is useful for local clusters such as Minikube. For a cloud cluster, review the Service type and ingress/load-balancer design before exposing the application.
 
-Optinally you can also run the `autoscale.sh` script to configure automatic scaling of the deployments. You will need to edit the script if you did not deploy to the `robot-shop` namespace. Varying the load on the application will cause Kubernetes to scale up/down the various deployments.
+Check rollout and resources:
 
-## Istio
-
-Stan's Robot Shop will run on Kubernetes with Istio service mesh. Configure Istio ingress.
-
-```shell
-$ kubectl -n robot-shop apply -f Istio/gateway.yaml
+```bash
+kubectl get deployments,statefulsets,pods,services,pvc -n robot-shop
+kubectl get events -n robot-shop --sort-by=.lastTimestamp
 ```
 
-Now use the exposed Istio gateway to access Robot Shop.
+For Minikube, retrieve the frontend URL:
 
-```shell
-$ kubectl -n istio-system get svc istio-ingressgateway
+```bash
+minikube service web -n robot-shop --url
 ```
 
-The above will display the IP address of the Istio gateway.
+See [Helm chart configuration](helm/README.md) for supported values.
 
-**NOTE** The Instana agent only works with later versions of Istio.
+## Resource quota
+
+The sample quota can be applied after installation:
+
+```bash
+kubectl apply -n robot-shop -f resource-quota.yaml
+kubectl describe resourcequota -n robot-shop
+```
+
+Review the limits in the manifest against the capacity of your cluster before applying it.
+
+## Autoscaling example
+
+The `autoscale.sh` script demonstrates Horizontal Pod Autoscaler configuration. Inspect the script before running it and ensure the cluster has the Metrics Server installed and the workloads have resource requests.
+
+```bash
+kubectl apply -f autoscale.sh
+```
+
+If the script is not executable or you prefer to inspect the commands, open it and apply the HPA resources individually. Do not assume autoscaling is active simply because the script exists.
+
+## Istio example
+
+The `Istio/` directory contains optional service-mesh examples. These are separate from the default Helm deployment and require an Istio installation compatible with your Kubernetes version.
+
+Review the manifests before applying them:
+
+```bash
+kubectl apply --dry-run=client -f Istio/gateway.yaml
+```
+
+Follow the official [Istio installation guide](https://istio.io/latest/docs/setup/) for cluster preparation.
+
+## Remove the application
+
+```bash
+helm uninstall robot-shop -n robot-shop
+kubectl delete namespace robot-shop
+```
+
+Deleting the namespace also removes namespaced resources and may delete persistent volume claims. Review your storage reclaim policy and data-retention needs first.
+
+## Important limitations
+
+This is a learning/demo application, not a hardened production deployment. Review image versions, resource sizing, secrets handling, network policies, ingress exposure, persistence, and application-level security before adapting it for real workloads.
