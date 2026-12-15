@@ -1,0 +1,57 @@
+name: Validate deployment configuration
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "docker-compose.yaml"
+      - "docker-compose-load.yaml"
+      - ".env"
+      - "K8s/**"
+      - "EKS/**"
+      - ".github/workflows/**"
+  pull_request:
+    branches: [master]
+    paths:
+      - "docker-compose.yaml"
+      - "docker-compose-load.yaml"
+      - ".env"
+      - "K8s/**"
+      - "EKS/**"
+      - ".github/workflows/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deployment-config-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Validate Compose and Helm configuration
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Validate Docker Compose configuration
+        env:
+          INSTANA_AGENT_KEY: ci-placeholder
+        run: docker compose config --quiet
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.17.3
+
+      - name: Lint Kubernetes Helm chart
+        run: |
+          helm lint K8s/helm
+          helm template robot-shop K8s/helm --namespace robot-shop --set nodeport=true > /tmp/k8s-robot-shop.yaml
+
+      - name: Lint EKS Helm chart
+        run: |
+          helm lint EKS/helm
+          helm template robot-shop EKS/helm --namespace robot-shop > /tmp/eks-robot-shop.yaml
