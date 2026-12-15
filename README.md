@@ -1,128 +1,234 @@
-# Three Tier Architecture Deployment on AWS EKS
+# Three-Tier Architecture Demo on AWS EKS
 
-Stan's Robot Shop is a sample microservice application you can use as a sandbox to test and learn containerised application orchestration and monitoring techniques. It is not intended to be a comprehensive reference example of how to write a microservices application, although you will better understand some of those concepts by playing with Stan's Robot Shop. To be clear, the error handling is patchy and there is not any security built into the application.
+A hands-on deployment guide for **Stan's Robot Shop**, a sample microservices application used to explore containerization, Kubernetes orchestration, Helm, and AWS EKS.
 
-You can get more detailed information from my [blog post](https://www.instana.com/blog/stans-robot-shop-sample-microservice-application/) about this sample microservice application.
+> **Project scope:** Despite the repository's historical name, Stan's Robot Shop is a microservices demonstration, not a textbook three-layer application. This repository focuses on deploying and operating that sample application across local Docker Compose and Kubernetes environments, with AWS EKS as the primary cloud deployment path.
 
-This sample microservice application has been built using these technologies:
-- NodeJS ([Express](http://expressjs.com/))
-- Java ([Spring Boot](https://spring.io/))
-- Python ([Flask](http://flask.pocoo.org))
-- Golang
-- PHP (Apache)
-- MongoDB
-- Redis
-- MySQL ([Maxmind](http://www.maxmind.com) data)
-- RabbitMQ
-- Nginx
-- AngularJS (1.x)
+## What you'll learn
 
-The various services in the sample application already include all required Instana components installed and configured. The Instana components provide automatic instrumentation for complete end to end [tracing](https://docs.instana.io/core_concepts/tracing/), as well as complete visibility into time series metrics for all the technologies.
+- Run a multi-service application locally with Docker Compose.
+- Understand service-to-service communication in a microservices application.
+- Deploy workloads to Kubernetes using Helm.
+- Provision and connect to an Amazon EKS cluster.
+- Configure IAM Roles for Service Accounts (IRSA) using the EKS OIDC provider.
+- Install the AWS Load Balancer Controller and expose the web frontend through an Application Load Balancer.
+- Configure persistent storage for Redis using the Amazon EBS CSI driver.
+- Explore optional load generation, autoscaling, quotas, and service-mesh examples.
 
-To see the application performance results in the Instana dashboard, you will first need an Instana account. Don't worry a [trial account](https://instana.com/trial?utm_source=github&utm_medium=robot_shop) is free.
+## Architecture overview
 
-## Build from Source
-To optionally build from source (you will need a newish version of Docker to do this) use Docker Compose. Optionally edit the `.env` file to specify an alternative image registry and version tag; see the official [documentation](https://docs.docker.com/compose/env-file/) for more information.
+The sample application contains a web frontend and supporting services for catalogue, user, cart, payment, shipping, dispatch, ratings, and data stores/message brokers. The exact components and versions are defined in the Docker Compose file and Helm chart.
 
-To download the tracing module for Nginx, it needs a valid Instana agent key. Set this in the environment before starting the build.
-
-```shell
-$ export INSTANA_AGENT_KEY="<your agent key>"
+```mermaid
+flowchart TB
+    Client[Browser / Client] --> Entry[Ingress / AWS Application Load Balancer]
+    Entry --> Web[Web frontend]
+    Web --> User[User service]
+    Web --> Catalogue[Catalogue service]
+    Web --> Cart[Cart service]
+    Web --> Payment[Payment service]
+    Web --> Shipping[Shipping service]
+    Web --> Ratings[Ratings service]
+    Cart --> Redis[(Redis)]
+    User --> Mongo[(MongoDB)]
+    Catalogue --> Mongo
+    Payment --> Rabbit[(RabbitMQ)]
+    Shipping --> MySQL[(MySQL)]
+    Dispatch[Dispatch service] --> Rabbit
 ```
 
-Now build all the images.
+This is a learning architecture. It is not a production-ready reference design: the upstream sample itself documents limited error handling and application-level security.
 
-```shell
-$ docker-compose build
+## Repository guide
+
+| Path | Purpose |
+|---|---|
+| `docker-compose.yaml` | Run the sample application locally |
+| `docker-compose-load.yaml` | Optional Locust load-generation service |
+| `K8s/helm/` | General-purpose Kubernetes Helm chart |
+| `K8s/` | Kubernetes examples, quotas, autoscaling, and Istio resources |
+| `EKS/` | AWS EKS setup, IAM, ALB controller, EBS CSI, and EKS Helm chart |
+| `DCOS/`, `Swarm/`, `OpenShift/` | Additional platform examples retained from the upstream project |
+| `.github/workflows/` | Configuration validation CI; it does not deploy to a cluster |
+
+## Prerequisites
+
+### Local Docker Compose
+
+- Docker Engine with the Docker Compose v2 plugin, or Docker Desktop.
+- Git.
+
+### Kubernetes / AWS EKS
+
+- An AWS account and an IAM identity with permissions to create the resources described in the EKS guides.
+- AWS CLI v2, configured with a named profile or environment credentials.
+- `kubectl`, `eksctl`, and Helm 3.
+- An EKS-supported AWS Region.
+- Familiarity with AWS IAM, Kubernetes namespaces, and basic shell commands.
+
+See [EKS prerequisites](EKS/01-prerequisites.md) before creating cloud resources.
+
+## Option 1 — Run locally with Docker Compose
+
+Clone the repository:
+
+```bash
+git clone https://github.com/RepoforKumar/three-tier-architecture-demo.git
+cd three-tier-architecture-demo
 ```
 
-If you modified the `.env` file and changed the image registry, you need to push the images to that registry
+The checked-in `.env` file selects the published Robot Shop image repository and tag. Review it before running:
 
-```shell
-$ docker-compose push
+```dotenv
+REPO=robotshop
+TAG=latest
 ```
 
-## Run Locally
-You can run it locally for testing.
+Pull the published images and start the application:
 
-If you did not build from source, don't worry all the images are on Docker Hub. Just pull down those images first using:
-
-```shell
-$ docker-compose pull
+```bash
+docker compose pull
+docker compose up -d
+docker compose ps
 ```
 
-Fire up Stan's Robot Shop with:
+Open [http://localhost:8080](http://localhost:8080).
 
-```shell
-$ docker-compose up
+Follow logs:
+
+```bash
+docker compose logs -f
 ```
 
-If you want to fire up some load as well:
+Stop the application:
 
-```shell
-$ docker-compose -f docker-compose.yaml -f docker-compose-load.yaml up
+```bash
+docker compose down
 ```
 
-If you are running it locally on a Linux host you can also run the Instana [agent](https://docs.instana.io/quick_start/agent_setup/container/docker/) locally, unfortunately the agent is currently not supported on Mac.
+To also remove volumes created by Compose, use `docker compose down --volumes`. **This deletes persisted local application data.**
 
-There is also only limited support on ARM architectures at the moment.
+### Build the images from source (optional)
 
-## Marathon / DCOS
+The web image build downloads Instana tracing components and requires a valid Instana agent key. Do not commit the key to Git:
 
-The manifests for robotshop are in the *DCOS/* directory. These manifests were built using a fresh install of DCOS 1.11.0. They should work on a vanilla HA or single instance install.
-
-You may install Instana via the DCOS package manager, instructions are here: https://github.com/dcos/examples/tree/master/instana-agent/1.9
-
-## Kubernetes
-You can run Kubernetes locally using [minikube](https://github.com/kubernetes/minikube) or on one of the many cloud providers.
-
-The Docker container images are all available on [Docker Hub](https://hub.docker.com/u/robotshop/).
-
-Install Stan's Robot Shop to your Kubernetes cluster using the [Helm](K8s/helm/README.md) chart.
-
-To deploy the Instana agent to Kubernetes, just use the [helm](https://github.com/instana/helm-charts) chart.
-
-## Accessing the Store
-If you are running the store locally via *docker-compose up* then, the store front is available on localhost port 8080 [http://localhost:8080](http://localhost:8080/)
-
-If you are running the store on Kubernetes via minikube then, find the IP address of Minikube and the Node Port of the web service.
-
-```shell
-$ minikube ip
-$ kubectl get svc web
+```bash
+export INSTANA_AGENT_KEY="YOUR_INSTANA_AGENT_KEY"
+docker compose build
 ```
 
-If you are using a cloud Kubernetes / Openshift / Mesosphere then it will be available on the load balancer of that system.
+Use your operating system's secure secret-management approach instead of putting real keys in a committed `.env` file.
 
-## Load Generation
-A separate load generation utility is provided in the `load-gen` directory. This is not automatically run when the application is started. The load generator is built with Python and [Locust](https://locust.io). The `build.sh` script builds the Docker image, optionally taking *push* as the first argument to also push the image to the registry. The registry and tag settings are loaded from the `.env` file in the parent directory. The script `load-gen.sh` runs the image, it takes a number of command line arguments. You could run the container inside an orchestration system (K8s) as well if you want to, an example descriptor is provided in K8s directory. For End-user Monitoring ,load is not automatically generated but by navigating through the Robotshop from the browser .For more details see the [README](load-gen/README.md) in the load-gen directory.  
+### Optional load generation
 
-## Website Monitoring / End-User Monitoring
+The repository includes a separate Locust-based load generator. Start it with the Compose override:
 
-### Docker Compose
-
-To enable Website Monioring / End-User Monitoring (EUM) see the official [documentation](https://docs.instana.io/website_monitoring/) for how to create a configuration. There is no need to inject the JavaScript fragment into the page, this will be handled automatically. Just make a note of the unique key and set the environment variable `INSTANA_EUM_KEY` and `INSTANA_EUM_REPORTING_URL` for the web image within `docker-compose.yaml`.
-
-### Kubernetes
-
-The Helm chart for installing Stan's Robot Shop supports setting the key and endpoint url required for website monitoring, see the [README](K8s/helm/README.md).
-
-## Prometheus
-
-The cart and payment services both have Prometheus metric endpoints. These are accessible on `/metrics`. The cart service provides:
-
-* Counter of the number of items added to the cart
-
-The payment services provides:
-
-* Counter of the number of items perchased
-* Histogram of the total number of items in each cart
-* Histogram of the total value of each cart
-
-To test the metrics use:
-
-```shell
-$ curl http://<host>:8080/api/cart/metrics
-$ curl http://<host>:8080/api/payment/metrics
+```bash
+docker compose -f docker-compose.yaml -f docker-compose-load.yaml up -d
 ```
 
+Use load generation cautiously; it can increase local resource consumption and request volume. Stop it with the same file arguments and `down`.
+
+## Option 2 — Deploy to a local or existing Kubernetes cluster
+
+The general Kubernetes chart is under [K8s/helm](K8s/helm/README.md). For a local cluster such as Minikube, first create/start the cluster and verify your context:
+
+```bash
+kubectl config current-context
+kubectl get nodes
+```
+
+Install the chart with a NodePort service:
+
+```bash
+helm upgrade --install robot-shop ./K8s/helm \
+  --namespace robot-shop \
+  --create-namespace \
+  --set nodeport=true
+```
+
+Check the deployment:
+
+```bash
+kubectl get pods,services -n robot-shop
+```
+
+For Minikube, retrieve the web service URL with:
+
+```bash
+minikube service web -n robot-shop --url
+```
+
+The chart uses a storage class for Redis. Confirm that your cluster provides the configured class or override `redis.storageClassName` with one available in your cluster.
+
+## Option 3 — Deploy to AWS EKS (primary cloud walkthrough)
+
+The EKS guides are designed to be followed in order:
+
+1. [Prerequisites](EKS/01-prerequisites.md) — install tools and configure AWS access.
+2. [Create the EKS cluster](EKS/02-eks-cluster-setup.md) — create a managed node group and configure kubectl.
+3. [Configure the OIDC provider](EKS/03-oidc-IAM.md) — prepare IRSA for cluster add-ons.
+4. [Install the AWS Load Balancer Controller](EKS/04-alb-configuration.md) — grant scoped IAM permissions and install the controller.
+5. [Configure EBS CSI storage](EKS/05-ebs-csi-driver.md) — enable persistent volumes for Redis.
+6. [Install the Robot Shop Helm chart](EKS/helm/README.md) — deploy services and expose the frontend through an ALB Ingress.
+
+The walkthrough creates billable AWS resources, including EKS control-plane capacity, EC2 worker nodes, load balancers, and EBS volumes. Review the cost notes in the EKS guides and delete the resources when finished.
+
+## Validation and CI
+
+GitHub Actions validates the Docker Compose configuration and both Helm charts. These checks are intended to catch configuration and templating errors without requiring AWS credentials or a running Kubernetes cluster.
+
+The workflows **do not** build/push application images, connect to a self-hosted runner, deploy to AWS, or run production integration tests.
+
+## Troubleshooting
+
+| Symptom | Checks |
+|---|---|
+| Docker command not found | Install/start Docker Desktop or Docker Engine and verify `docker --version` and `docker compose version`. |
+| Frontend is not reachable locally | Run `docker compose ps` and `docker compose logs`; confirm port 8080 is available. |
+| Pods are pending | Check `kubectl describe pod`, node capacity, PVC status, and the cluster's storage classes. |
+| Redis PVC remains pending on EKS | Confirm the EBS CSI add-on and IAM role are configured, and that the `gp3` StorageClass exists. |
+| ALB is not created | Check the AWS Load Balancer Controller deployment and logs, Ingress events, subnet tags, and controller IAM permissions. |
+
+## Security and operational notes
+
+- This repository contains a third-party sample application. Its upstream maintainers explicitly describe it as a demo with limited error handling and no built-in application security.
+- Do not expose it to the public internet with real customer data or credentials.
+- Use dedicated least-privilege IAM roles; do not paste AWS access keys, Instana keys, registry tokens, or kubeconfig credentials into source files.
+- The EKS Ingress example creates an internet-facing ALB. Restrict access with appropriate network controls if you use it.
+- Review container image tags and age before deploying. The upstream sample contains legacy components; do not assume every image is suitable for a current production environment.
+- The included platform manifests are learning examples and may need version-specific updates for your cluster.
+- AWS resources can continue to incur charges after you close your terminal.
+
+## Cleanup
+
+For local Docker Compose:
+
+```bash
+docker compose down
+```
+
+For Kubernetes:
+
+```bash
+helm uninstall robot-shop --namespace robot-shop
+kubectl delete namespace robot-shop
+```
+
+For EKS, first remove the application/Ingress and add-ons created for the lab, then delete the cluster using the exact cluster name and Region from your setup:
+
+```bash
+eksctl delete cluster --name robot-shop-demo --region ap-south-1
+```
+
+Review the AWS console and billing dashboard afterwards for any separately created resources, such as IAM policies/roles, load balancers, EBS volumes, or CloudFormation stacks.
+
+## Credits and license
+
+This repository is a fork of [iam-veeramalla/three-tier-architecture-demo](https://github.com/iam-veeramalla/three-tier-architecture-demo), which uses [Instana's Robot Shop sample application](https://github.com/instana/robot-shop). The upstream application, service code, and much of the deployment material are retained and remain attributable to their respective authors.
+
+The upstream repository declares the **Apache-2.0** license. See [LICENSE](LICENSE) in this repository for the applicable license text and notices.
+
+---
+
+Maintained as a hands-on DevOps/cloud learning portfolio project. Deployment to AWS or another cluster is not implied by the presence of these manifests; follow the guides and validate in your own environment.
