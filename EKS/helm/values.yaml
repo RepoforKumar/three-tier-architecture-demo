@@ -1,64 +1,38 @@
 # Registry and repository for Docker images
-# Default is docker/robotshop/image:latest
 image:
   repo: robotshop
   version: latest
   pullPolicy: IfNotPresent
 
-# EUM configuration
-# Provide your key and set the endpoint
+# Optional Instana End-User Monitoring configuration.
+# Keep keys out of source control and supply them securely at deployment time.
 eum:
   key: null
   url: https://eum-eu-west-1.instana.io
-  #url: https://eum-us-west-2.instana.io
 
-# Pod Security Policy
+# Legacy PodSecurityPolicy support. Keep disabled on modern Kubernetes.
 psp:
   enabled: false
 
-# For the mini ones minikube, minishift set to true
+# Set true only when you intentionally want a NodePort service.
+# The EKS Ingress example uses a ClusterIP service and ALB target type ip.
 nodeport: false
 
-# "special" Openshift. Set to true when deploying to any openshift flavour
 openshift: false
-
 ocCreateRoute: false
 
-######################################
-# Affinities for individual workloads
-# set in the following way:
-# <workload>:
-#   affinity: {}
-#   nodeSelector: {}
-#   tolerations: []
-######################################
-
+# Scheduling overrides can be configured per workload.
 cart: {}
-
 catalogue: {}
-
 dispatch: {}
-
 mongodb: {}
-
 mysql: {}
-
 payment:
-  # Alternative payment gateway URL
-  # Default is https://www.paypal.com
   gateway: null
-  #gateway: https://www.worldpay.com
-
 rabbitmq: {}
-
 ratings: {}
-
 redis:
-  # Storage class to use with redis statefulset.
-  storageClassName: gp2
-
+  storageClassName: gp3
 shipping: {}
-
 user: {}
-
 web: {}
