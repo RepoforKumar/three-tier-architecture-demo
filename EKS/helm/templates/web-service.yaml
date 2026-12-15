@@ -14,10 +14,10 @@ spec:
   {{ if .Values.nodeport }}
   type: NodePort
   {{ else }}
-  type: LoadBalancer
+  type: ClusterIP
   {{ end }}
 ---
-{{if .Values.ocCreateRoute}}
+{{- if .Values.ocCreateRoute }}
 apiVersion: route.openshift.io/v1
 kind: Route
 metadata:
@@ -26,4 +26,4 @@ spec:
   to:
     kind: Service
     name: web
-{{end}}
+{{- end }}
